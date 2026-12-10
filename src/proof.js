@@ -131,3 +131,84 @@ export function hashChain(bytes, n) {
 /** Single SHA-256 of a 32-byte input (pure JS). */
 export function sha256_32(bytes) { return hashChain(bytes, 1); }
 
+// ---------------------------------------------------------------- ECDSA helpers
+const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' };
+const ECDSA_SIGN = { name: 'ECDSA', hash: 'SHA-256' };
+const pubJwk = (j) => ({ kty: j.kty, crv: j.crv, x: j.x, y: j.y });
+
+async function signJSON(privateKey, obj) {
+  return b64u(new Uint8Array(await subtle.sign(ECDSA_SIGN, privateKey, te.encode(canonicalJSON(obj)))));
+}
+async function verifyJSON(publicJwk, sig, obj) {
+  const key = await subtle.importKey('jwk', pubJwk(publicJwk), ECDSA, false, ['verify']);
+  return subtle.verify(ECDSA_SIGN, key, unb64u(sig), te.encode(canonicalJSON(obj)));
+}
+
+/** JWK thumbprint (RFC 7638) for display. */
+export async function jwkThumbprint(jwk) {
+  const h = await subtle.digest('SHA-256', te.encode(canonicalJSON(pubJwk(jwk))));
+  return b64u(new Uint8Array(h));
+}
+
+// ---------------------------------------------------------------- issuer
+export async function createIssuer(name = 'Civic Registry') {
+  const kp = await subtle.generateKey(ECDSA, false, ['sign', 'verify']);
+  return { name, publicJwk: pubJwk(await subtle.exportKey('jwk', kp.publicKey)), privateKey: kp.privateKey };
+}
+
+/** Wallet side: a fresh device key pair (private key is non-extractable). */
+export async function generateHolderKey() {
+  const kp = await subtle.generateKey(ECDSA, false, ['sign', 'verify']);
+  return { privateKey: kp.privateKey, publicJwk: pubJwk(await subtle.exportKey('jwk', kp.publicKey)) };
+}
+
+/** d = SHA-256(salt(16 bytes) || utf8(name) || 0x00 || utf8(JSON(value))) */
+export async function disclosureDigest(saltB64, name, value) {
+  const data = concat(unb64u(saltB64), te.encode(name), new Uint8Array([0]), te.encode(JSON.stringify(value)));
+  return b64u(new Uint8Array(await subtle.digest('SHA-256', data)));
+}
+
+/**
+ * Issue a batch of unlinkable credentials. Each has a fresh seed, salts, cred_id and holder key.
+ * attrs: { given_name, family_name, birth_date: 'YYYY-MM-DD', country, student }
+ * opts.holderKeys: optional array of { publicJwk, privateKey } created by the wallet (generated here if absent;
+ * in a real deployment only the public JWK would be sent to the issuer).
+ */
+export async function issueBatch(issuer, attrs, opts = {}) {
+  const { count = 5, now = new Date(), ttlDays = 365, holderKeys } = opts;
+  const b = dayNumber(attrs.birth_date);
+  if (b < 0 || b > MAX_DAY) throw new Error('Birth date out of supported range (1900-2100)');
+  const issuedAt = Math.floor((now instanceof Date ? now.getTime() : now) / 1000);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const holder = holderKeys?.[i] ?? await generateHolderKey();
+    const seed = randomBytes(32);
+    const anchor = hashChain(seed, MAX_DAY - b);
+    const disclosures = {}, digests = [];
+    for (const name of ATTRIBUTES) {
+      if (attrs[name] === undefined) continue;
+      const salt = b64u(randomBytes(16));
+      disclosures[name] = [salt, name, attrs[name]];
+      digests.push(await disclosureDigest(salt, name, attrs[name]));
+    }
+    digests.sort(); // order reveals nothing about which digest is which attribute
+    const payload = {
+      issuer: issuer.name,
+      anchor: b64u(anchor),
+      max_day: MAX_DAY,
+      digests,
+      issued_at: issuedAt,
+      expires_at: issuedAt + ttlDays * 86400,
+      cred_id: b64u(randomBytes(16)),
+      holder_key: holder.publicJwk,
+    };
+    const signature = await signJSON(issuer.privateKey, payload);
+    out.push({
+      credential: { payload, signature },               // public part, shown to verifiers
+      secret: { seed: b64u(seed), birth_day: b, disclosures }, // stays in the wallet
+      holderPrivateKey: holder.privateKey,              // stays in the wallet (non-extractable)
+    });
+  }
+  return out;
+}
+
