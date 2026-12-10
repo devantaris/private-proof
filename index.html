@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Private Proof: prove you're over 18 without showing your ID</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="logo" aria-hidden="true">PP</span> Private Proof</div>
+    <p class="tagline">Prove you're over 18 without handing over your name, birth date or ID. The website learns one bit.</p>
+  </header>
+
+  <main class="panes">
+    <!-- ISSUER -->
+    <section class="pane" id="issuerPane" aria-labelledby="issuerTitle">
+      <div class="pane-head">
+        <span class="step">1</span>
+        <div><h2 id="issuerTitle">Civic Registry</h2><p class="sub">Issuer (fictional). Checks your ID once, then signs credentials.</p></div>
+      </div>
+      <div class="presets">
+        <button type="button" class="ghost" id="presetAdult">Adult preset</button>
+        <button type="button" class="ghost" id="presetMinor">Try a 17-year-old</button>
+      </div>
+      <form id="issueForm" autocomplete="off">
+        <div class="row2">
+          <label>Given name <input name="given_name" required></label>
+          <label>Family name <input name="family_name" required></label>
+        </div>
+        <label>Birth date <input type="date" name="birth_date" required min="1900-01-01" max="2099-12-31"></label>
+        <div class="row2">
+          <label>Country
+            <select name="country">
+              <option value="NL">Netherlands</option><option value="DE">Germany</option><option value="IN">India</option>
+              <option value="GB">United Kingdom</option><option value="US">United States</option><option value="BR">Brazil</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" name="student"> Student</label>
+        </div>
+        <button type="submit" class="primary" id="issueBtn">Verify ID &amp; issue</button>
+      </form>
+      <p class="status" id="issueStatus" role="status"></p>
+      <div id="batch"></div>
+      <p class="fine" id="issuerKey"></p>
+    </section>
+
+    <!-- WALLET -->
+    <section class="pane" id="walletPane" aria-labelledby="walletTitle">
+      <div class="pane-head">
+        <span class="step">2</span>
+        <div><h2 id="walletTitle">Your wallet</h2><p class="sub">On your device. Holds credentials and asks before sharing anything.</p></div>
+      </div>
+      <div id="consent" class="sheet" hidden></div>
+      <p class="empty" id="walletEmpty">No credentials yet. Ask the Civic Registry to issue some.</p>
+      <ul class="creds" id="credList"></ul>
+    </section>
+
+    <!-- WEBSITE -->
+    <section class="pane" id="sitePane" aria-labelledby="siteTitle">
+      <div class="pane-head">
+        <span class="step">3</span>
+        <div><h2 id="siteTitle">Website</h2><p class="sub">A fictional 18+ site. It only trusts the registry's public key.</p></div>
+      </div>
+      <label>Site
+        <select id="siteSelect">
+          <option value="nightowl">Night Owl Cinema</option>
+          <option value="vinovault">Vino Vault (wine shop)</option>
+        </select>
+      </label>
+      <div class="site-card" id="siteCard">
+        <div class="site-name" id="siteName">Night Owl Cinema</div>
+        <div class="site-blurb" id="siteBlurb">Late-night horror marathon. Age-restricted: 18+.</div>
+        <button type="button" class="primary" id="requestBtn">Verify my age</button>
+      </div>
+      <div id="verdict" class="verdict" role="status" aria-live="polite"></div>
+      <div class="actions">
+        <button type="button" class="ghost" id="tamperBtn" disabled>Tamper with the proof</button>
+        <button type="button" class="ghost" id="replayBtn" disabled>Replay to the other site</button>
+      </div>
+      <dl class="timings" id="timings"></dl>
+    </section>
+  </main>
+
+  <section class="xray" aria-labelledby="xrayTitle">
+    <h2 id="xrayTitle">X-ray: what the website actually received</h2>
+    <div class="xray-grid">
+      <div class="xray-col">
+        <h3>Private Proof presentation <span class="badge" id="xrayBytes"></span></h3>
+        <pre id="xrayJson" class="json">Nothing sent yet.</pre>
+      </div>
+      <div class="xray-col leak">
+        <h3>What an ID upload would have leaked</h3>
+        <div class="idcard" id="idcard">
+          <div class="photo" aria-label="Face photo">
+            <svg viewBox="0 0 60 72" width="60" height="72" aria-hidden="true"><rect width="60" height="72" rx="6" fill="#dfe3ea"/><circle cx="30" cy="27" r="13" fill="#aab2c0"/><path d="M8 72c2-16 12-24 22-24s20 8 22 24z" fill="#aab2c0"/></svg>
+            <span>Face photo</span>
+          </div>
+          <dl id="leakList"></dl>
+        </div>
+        <p class="fine">A scan of your ID also leaks the document's security features, issue dates and often a machine-readable zone. Each site you upload it to keeps a copy.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    Demo only. Fictional issuer and sites, all crypto runs locally in your browser (WebCrypto ECDSA P-256 + SHA-256 hash chains). See README.md for the threat model.
+  </footer>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
