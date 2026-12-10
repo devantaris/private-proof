@@ -212,3 +212,106 @@ export async function issueBatch(issuer, attrs, opts = {}) {
   return out;
 }
 
+// ---------------------------------------------------------------- holder
+export class UnderageError extends Error {
+  constructor(msg) { super(msg); this.name = 'UnderageError'; this.code = 'UNDERAGE'; }
+}
+
+/**
+ * Build a presentation for a verifier request. Throws UnderageError when T < b (the chain cannot be walked backwards).
+ * req: { nonce, audience, minAge = 18, disclose = [], now = new Date() }
+ */
+export async function present(entry, req) {
+  const { nonce, audience, minAge = 18, disclose = [], now = new Date() } = req;
+  if (typeof nonce !== 'string' || typeof audience !== 'string') throw new Error('nonce and audience are required');
+  const T = thresholdDay(now, minAge);
+  const b = entry.secret.birth_day;
+  if (T < b) throw new UnderageError(`Cannot prove age ${minAge}+: born ${T - b < -1 ? (b - T) + ' days' : '1 day'} too late`);
+  if (T > entry.credential.payload.max_day) throw new Error('Threshold is beyond the chain range');
+  const P = b64u(hashChain(unb64u(entry.secret.seed), T - b));
+  const claim = { type: 'age_over', years: minAge, threshold_day: T };
+  const disclosures = disclose.map((name) => {
+    const d = entry.secret.disclosures[name];
+    if (!d) throw new Error(`Unknown attribute "${name}"`);
+    return d;
+  });
+  const holder_signature = await signJSON(entry.holderPrivateKey, { nonce, audience, claim, proof: P, disclosures });
+  return { type: 'PrivateProof/v1', credential: entry.credential, claim, proof: P, disclosures, nonce, audience, holder_signature };
+}
+
+// ---------------------------------------------------------------- verifier
+/**
+ * Verify a presentation. The verifier computes T itself from its own clock.
+ * opts: { issuerPublicJwk, nonce, audience, minAge = 18, now = new Date(), skewSeconds = 300 }
+ * Returns { ok, reasons[], learned{}, threshold_date }
+ */
+export async function verify(pres, opts) {
+  const { issuerPublicJwk, nonce, audience, minAge = 18, now = new Date(), skewSeconds = 300 } = opts;
+  const reasons = [], disclosed = {};
+  const T = thresholdDay(now, minAge);
+  let payload;
+  try {
+    if (!pres || typeof pres !== 'object' || !pres.credential?.payload) throw new Error('missing credential');
+    payload = pres.credential.payload;
+
+    // 1. issuer signature
+    let issuerOk = false;
+    try { issuerOk = await verifyJSON(issuerPublicJwk, pres.credential.signature, payload); } catch { issuerOk = false; }
+    if (!issuerOk) reasons.push('Issuer signature is invalid (forged, tampered, or not from a trusted issuer)');
+
+    // 2. validity period
+    const nowS = Math.floor((now instanceof Date ? now.getTime() : now) / 1000);
+    if (!(Number.isInteger(payload.expires_at) && nowS < payload.expires_at)) reasons.push('Credential has expired');
+    if (!(Number.isInteger(payload.issued_at) && payload.issued_at <= nowS + skewSeconds)) reasons.push('Credential issue time is in the future');
+
+    // 3. nonce + audience (freshness, anti-replay)
+    if (pres.nonce !== nonce) reasons.push('Nonce does not match this request (replayed or stale presentation)');
+    if (pres.audience !== audience) reasons.push(`Audience mismatch: presentation was made for "${pres.audience}"`);
+
+    // 4. holder binding: signature by the device key named in the signed credential, over OUR nonce/audience
+    let holderOk = false;
+    try {
+      holderOk = await verifyJSON(payload.holder_key, pres.holder_signature,
+        { nonce, audience, claim: pres.claim, proof: pres.proof, disclosures: pres.disclosures });
+    } catch { holderOk = false; }
+    if (!holderOk) reasons.push('Holder signature is invalid (not signed by the credential\'s device key for this nonce/audience)');
+
+    // 5. hash-chain range proof against the verifier's own T
+    if (pres.claim?.type !== 'age_over' || pres.claim?.years !== minAge) reasons.push(`Claim is not "age over ${minAge}"`);
+    const maxDay = payload.max_day;
+    if (!Number.isInteger(maxDay) || maxDay < T || maxDay - T > MAX_CHAIN) {
+      reasons.push('Credential chain range is invalid');
+    } else {
+      let P = null;
+      try { P = unb64u(pres.proof); } catch { /* handled below */ }
+      if (!P || P.length !== 32) reasons.push('Age proof is malformed (expected 32 bytes)');
+      else {
+        let anchor = null;
+        try { anchor = unb64u(payload.anchor); } catch { /* handled below */ }
+        if (!anchor || !bytesEqual(hashChain(P, maxDay - T), anchor)) {
+          reasons.push(`Age proof failed: H^(MAX-T)(P) does not equal the signed anchor (no proof of birth on or before ${dayToDate(T)})`);
+        }
+      }
+    }
+
+    // 6. selective disclosures
+    const seen = new Set();
+    const digests = new Set(Array.isArray(payload.digests) ? payload.digests : []);
+    for (const d of Array.isArray(pres.disclosures) ? pres.disclosures : []) {
+      if (!Array.isArray(d) || d.length !== 3 || typeof d[1] !== 'string') { reasons.push('Malformed disclosure'); continue; }
+      const [salt, name, value] = d;
+      if (!ATTRIBUTES.includes(name) || seen.has(name)) { reasons.push(`Unexpected or duplicate disclosure "${name}"`); continue; }
+      seen.add(name);
+      let dig = null;
+      try { dig = await disclosureDigest(salt, name, value); } catch { /* handled below */ }
+      if (!dig || !digests.has(dig)) reasons.push(`Disclosure "${name}" does not match any signed digest`);
+      else disclosed[name] = value;
+    }
+    if (!Array.isArray(pres.disclosures)) reasons.push('Disclosures must be a list');
+  } catch (e) {
+    reasons.push('Malformed presentation: ' + e.message);
+  }
+  const ok = reasons.length === 0;
+  const learned = ok ? { [`age_over_${minAge}`]: true, issuer: payload.issuer, ...disclosed } : {};
+  return { ok, reasons, learned, threshold_date: dayToDate(T) };
+}
